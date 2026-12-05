@@ -68,6 +68,20 @@ docker run --rm --user "$(id -u):$(id -g)" \
 Keep plaintext credentials and private keys out of knowledge documents, tool
 code, build inputs, and logs.
 
+### Testing Vault Consumers
+
+- In unit tests, replace the tool's library call with a mapping of dummy
+  values. Check that the tool selects the intended record and fields. Raise
+  `VaultError` from the mock to verify that decryption failure stops the action
+  before it reaches the credential consumer.
+- For an integration test of the wiring, generate a disposable key and an
+  encrypted fixture in the test's temporary directory. Point the test at the
+  fixture and set `DAAT_VAULT_IDENTITY` for that test. Run the real decryption
+  path offline with the external service mocked. Keep the production entry
+  point free of test-only credential routes.
+- Run any authorized live smoke test separately. The regular test suite must
+  run without mounted production records, operator keys, or provider access.
+
 ## Todo References
 
 Todo documents may reference specific knowledge documents with repository-local
