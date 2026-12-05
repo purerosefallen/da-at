@@ -124,8 +124,8 @@ def read_passphrase():
     return value.encode("utf-8")
 
 
-def matching_identity(paths, recipients):
-    """Try plain identities first, then prompt for applicable encrypted ones."""
+def matching_identity(paths, recipients, *, passphrase=None):
+    """Try plain identities first, then unlock applicable encrypted ones."""
     if not paths:
         directory = Path.home() / ".ssh"
         paths = [directory / name for name in DEFAULT_KEYS if present(directory / name)]
@@ -161,7 +161,8 @@ def matching_identity(paths, recipients):
     encrypted.sort(key=lambda item: not public_key_matches(item[0], recipients))
     for _, loader, data in encrypted:
         try:
-            key = loader(data, password=read_passphrase())
+            password = read_passphrase() if passphrase is None else passphrase
+            key = loader(data, password=password)
             kid = recipient_id(public_line(key.public_key()))
         except VaultError as error:
             errors.append(error)

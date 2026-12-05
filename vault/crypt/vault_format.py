@@ -299,8 +299,8 @@ def parse_record(data):
     return record, recipients
 
 
-def open_record(record, recipients, identities):
-    kid, key = matching_identity(identities, recipients)
+def open_record(record, recipients, identities, *, passphrase=None):
+    kid, key = matching_identity(identities, recipients, passphrase=passphrase)
     token = jwe.JWE(algs=ALGORITHMS)
     serialized = json.dumps({**record["payload"], "recipients": [recipients[kid]]})
     try:
@@ -311,20 +311,6 @@ def open_record(record, recipients, identities):
 
     value = validated_plaintext(token.payload, schema_validator(record["schema"]))
     return token, value
-
-
-def decrypt_record(data, identities, field=None, raw=False):
-    record, recipients = parse_record(data)
-    token, value = open_record(record, recipients, identities)
-    if field is None:
-        return token.payload
-    if field not in value:
-        raise VaultError("Requested top-level field is missing.")
-    if not raw:
-        return dump_yaml(value[field])
-    if not isinstance(value[field], str):
-        raise VaultError("--raw requires a string field.")
-    return value[field].encode("utf-8")
 
 
 def edit_recipients(data, action, public_keys, fingerprints, identities):

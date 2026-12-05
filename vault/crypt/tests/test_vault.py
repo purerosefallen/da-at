@@ -18,6 +18,11 @@ from ruamel.yaml import YAML
 
 
 TOOL = Path(__file__).resolve().parents[1] / "vault.py"
+sys.path.insert(0, str(TOOL.parent))
+
+from daat_vault import IDENTITY_ENV, PASSPHRASE_ENV, VaultError, decrypt_bytes, decrypt_yaml
+
+
 DESCRIPTION = "Reporting service test credentials"
 SECRET = "disposable vault test value"
 PLAINTEXT = (
@@ -75,7 +80,9 @@ def make_key(directory, name, key_type="ed25519", bits=None, key_format="OpenSSH
 
 
 @pytest.fixture
-def paths(tmp_path):
+def paths(tmp_path, monkeypatch):
+    monkeypatch.delenv(IDENTITY_ENV, raising=False)
+    monkeypatch.delenv(PASSPHRASE_ENV, raising=False)
     home = tmp_path / "test home"
     home.mkdir()
     schema = tmp_path / "test schema.yaml"
@@ -228,6 +235,42 @@ def test_selects_exact_top_level_field_and_raw_string(paths):
     check_failure(decrypt(paths, *options, "label.with.dot", "--raw"), b"string field")
     check_failure(decrypt(paths, *options, "missing"), b"field is missing")
     check_failure(decrypt(paths, "--raw"), b"requires --field")
+
+
+def test_library_and_cli_share_authenticated_yaml(paths, monkeypatch):
+    private, public = make_key(paths["directory"], "library reader")
+    wrong, _ = make_key(paths["directory"], "different reader")
+    check_success(encrypt(paths, public))
+    monkeypatch.setenv(IDENTITY_ENV, str(wrong))
+
+    record = decrypt_yaml(paths["record"], identities=[private])
+    assert record["label.with.dot"] == {"region": "north", "score": 12}
+    assert record["token"] == SECRET
+    with pytest.raises(VaultError, match="matches"):
+        decrypt_yaml(paths["record"])
+
+    monkeypatch.setenv(IDENTITY_ENV, str(private))
+    paths["env"][IDENTITY_ENV] = str(private)
+    assert decrypt_bytes(paths["record"]) == check_success(decrypt(paths)) == PLAINTEXT
+    assert decrypt_bytes(paths["record"], field="pem", raw=True) == b"disposable\nmultiline\n"
+
+
+def test_library_and_cli_unlock_with_the_environment_passphrase(paths, monkeypatch):
+    password = "disposable environment passphrase"
+    private, public = make_key(paths["directory"], "locked reader", password=password)
+    check_success(encrypt(paths, public))
+    monkeypatch.setenv(IDENTITY_ENV, str(private))
+    paths["env"][IDENTITY_ENV] = str(private)
+    monkeypatch.setenv(PASSPHRASE_ENV, password)
+    paths["env"][PASSPHRASE_ENV] = password
+    assert decrypt_yaml(paths["record"])["token"] == SECRET
+    assert check_success(decrypt(paths)) == PLAINTEXT
+
+    monkeypatch.setenv(PASSPHRASE_ENV, "wrong passphrase")
+    paths["env"][PASSPHRASE_ENV] = "wrong passphrase"
+    with pytest.raises(VaultError, match="Could not unlock"):
+        decrypt_yaml(paths["record"])
+    check_failure(decrypt(paths), b"Could not unlock")
 
 
 def test_stdin_file_form_and_atomic_replace(paths):

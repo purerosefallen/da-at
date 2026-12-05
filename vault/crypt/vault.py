@@ -7,8 +7,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from daat_vault import decrypt_bytes
 from ssh_keys import VaultError, read_public_keys
-from vault_format import decrypt_record, edit_recipients, encrypt_record, load_yaml
+from vault_format import edit_recipients, encrypt_record, load_yaml
 
 
 def arguments(argv):
@@ -105,8 +106,9 @@ def main(argv=None):
             encrypted = encrypt_record(data, args.description, schema, keys)
             write_record(args.output, encrypted, args.replace)
         elif args.command == "decrypt":
-            data = read_file(args.file, "vault record")
-            plaintext = decrypt_record(data, args.identity, args.field, args.raw)
+            plaintext = decrypt_bytes(
+                args.file, identities=args.identity, field=args.field, raw=args.raw,
+            )
             sys.stdout.buffer.write(plaintext)
             sys.stdout.buffer.flush()
         else:

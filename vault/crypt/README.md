@@ -69,16 +69,34 @@ vault decrypt "$entry" --field token --raw --identity /path/to/ssh-private-key
 ```
 
 Repeat `--identity` to supply multiple candidate private keys. Without it the
-tool tries `~/.ssh/id_ed25519`, `~/.ssh/id_ecdsa`, and `~/.ssh/id_rsa`. It
-accepts OpenSSH private keys and PEM private keys of the supported types.
-Encrypted private keys require an interactive controlling terminal to enter
-their passphrase. The tool opens key files directly.
+tool uses the path in `DAAT_VAULT_IDENTITY`, or tries `~/.ssh/id_ed25519`,
+`~/.ssh/id_ecdsa`, and `~/.ssh/id_rsa` when the variable is unset. It accepts
+OpenSSH and PEM private keys of the supported types. Supply
+`DAAT_VAULT_PASSPHRASE` for noninteractive decryption of a protected key.
+Otherwise a protected key requires an interactive controlling terminal.
+The tool opens key files directly.
 
 The full output is the original YAML document. `--field` selects a literal
 top-level name and writes its value as YAML. Add `--raw` to output an exact
 string without an added newline. Errors produce a nonzero exit status and
 no plaintext on stdout. Follow the [injection example](../README.md#decryption)
 when sending the result to another command.
+
+## Python Library
+
+Add the instance's `vault/crypt` directory to the Python import path and
+import `decrypt_yaml` and `VaultError` from `daat_vault`. Pass a path to the
+encrypted record. The library authenticates the record, validates its
+plaintext against the Schema, and returns a mapping. Select the fields your
+tool needs from that mapping. The example in
+[Knowledge maintenance](../../UPDATE_KNOWLEDGE.md#vault-references) shows the
+repository-relative import and Docker wiring.
+
+`decrypt_yaml(record_path, *, identities=None)` returns the parsed mapping.
+`decrypt_bytes(record_path, *, identities=None, field=None, raw=False)`
+returns bytes and backs the CLI. Both accept an iterable of private-key paths
+in `identities` and use the same identity and passphrase environment variables.
+A decryption failure raises `VaultError` with a diagnostic suitable for logs.
 
 ## Recipient Changes
 

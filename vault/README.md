@@ -87,6 +87,10 @@ one top-level field, and add `--raw` for its exact string value. The tool
 authenticates the complete ciphertext and validates the schema before it writes
 any plaintext. Errors go to stderr and return a nonzero status.
 
+Knowledge tools can use the [Python library](crypt/README.md#python-library)
+to retrieve a mapping in process. The CLI and the library use the same
+credential authentication, Schema validation, and SSH identity settings.
+
 When supplying a credential to a command, prefer a quoted command substitution
 for a string value. Check its exit status before starting the consuming command.
 Use the program's stdin or environment interface to avoid putting the value in

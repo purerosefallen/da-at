@@ -21,8 +21,45 @@ needed by the operation unless the user requests another delivery method.
 Knowledge may reference an existing or newly stored credential with a
 repository-local relative link and the applicable field name. Use the
 [vault decryption workflow](vault/README.md#decryption) to inject needed values
-directly into commands. Keep plaintext credentials and private keys out of
-knowledge documents, tool code, and logs.
+directly into operator commands. When a knowledge tool needs to decrypt a
+record, import the [Vault library](vault/crypt/README.md#python-library) in
+process. Keep the record path and its field selection in tool code. The
+runtime can supply the SSH key path through `DAAT_VAULT_IDENTITY` and an
+optional key passphrase through `DAAT_VAULT_PASSPHRASE`. Treat both variables
+as input to the decryption process and remove them from downstream process
+environments.
+
+For a Python tool in `knowledge/projects/<project>/tools/<tool>/`, resolve
+the instance relative to the entry point and select the required fields:
+
+```python
+from pathlib import Path
+import sys
+
+vault_root = Path(__file__).resolve().parent.joinpath("../../../../../vault").resolve()
+sys.path.insert(0, str(vault_root / "crypt"))
+from daat_vault import decrypt_yaml
+
+entry = vault_root / "credentials/projects/<project>/example-service.yaml"
+token = decrypt_yaml(entry)["token"]
+```
+
+For a Docker runtime, install the tool and Vault requirements and copy the
+library and its modules into the corresponding image path from a named
+`vault-crypt` build context. If the container entry point lives at
+`/tool/run.py`, use `/vault/crypt` for the library and mount the encrypted
+records at `/vault/credentials` at runtime. From the instance root:
+
+```sh
+docker build --build-context vault-crypt=./vault/crypt -t example-tool ./path/to/tool
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e DAAT_VAULT_IDENTITY=/run/keys/operator \
+  -v "$PWD/vault/credentials:/vault/credentials:ro" \
+  -v "$HOME/.ssh/id_rsa:/run/keys/operator:ro" example-tool
+```
+
+Keep plaintext credentials and private keys out of knowledge documents, tool
+code, build inputs, and logs.
 
 ## Todo References
 
