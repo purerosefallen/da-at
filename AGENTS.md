@@ -283,12 +283,19 @@ to deleted todo files. See [UPDATE_TODOS.md](UPDATE_TODOS.md#resolve-and-abandon
 
 ## Working with Credentials
 
-For a credential produced by authorized work, follow the user's delivery
-instructions. Otherwise [encrypt it](vault/README.md#encryption) in the current
-instance and use a relative link to the record in relevant knowledge or
-worklogs. Give the field name when a reader needs only one value. Store
-credentials required by authorized knowledge maintenance using the same
-workflow. Generate a new credential while writing a worklog only on explicit
+Follow the user's credential delivery and storage instructions when provided.
+By default, if the final target is an SSH host with an authorized way to read
+the current credential from its configuration, service environment, or other
+runtime source, document the remote retrieval method in knowledge. Give the
+host, source location, and exact field or variable name.
+
+Use the current instance's [Vault](vault/README.md#encryption) for credentials
+that must be supplied to the target and cannot be recovered through that
+remote workflow. This includes credentials represented on the host only by a
+one-way verifier, such as a SHA-256 hash, and hardware management credentials
+for devices such as switches. Link to the encrypted record and give the field
+name where useful. Preserve existing Vault records when applying these defaults
+to new work. Generate a new credential while writing a worklog only on explicit
 request. A worklog can reference a credential already produced by the task.
 
 Use the [decryption instructions](vault/README.md#decryption) to inject a

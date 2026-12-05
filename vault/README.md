@@ -46,11 +46,11 @@ recipient without an SSH private key. See
 
 ## Encryption
 
-Follow a user's requested delivery method when they provide one. For a new
-credential produced by authorized work without another delivery method, use the
-current instance's vault. Confirm the intended recipient can use the selected
-private key before creating the service credential when possible. For a shared
-credential, pass the public key of each authorized recipient explicitly.
+Follow the user's delivery instructions and the
+[credential storage defaults](../AGENTS.md#working-with-credentials).
+Confirm the intended recipient can use the selected private key before
+creating the service credential when possible. For a shared credential,
+pass the public key of each authorized recipient explicitly.
 
 1. Choose a stable path from the [credential storage paths](credentials/INDEX.md)
    and create its parent directory.
@@ -59,9 +59,9 @@ credential, pass the public key of each authorized recipient explicitly.
 3. Run `encrypt` and commit the resulting YAML. Record a relative Markdown link
    and, when useful, the field name in authorized knowledge or worklogs.
 
-During authorized knowledge maintenance, store new credentials required by the
-work using this workflow. Generate a new credential while writing a worklog
-only when the user explicitly requests it. A worklog can reference a credential
+Use this workflow for credentials selected for Vault storage during authorized
+knowledge maintenance. Generate a new credential while writing a worklog only
+when the user explicitly requests it. A worklog can reference a credential
 created during the underlying task.
 
 Review the public keys and metadata before committing, and use Git's write

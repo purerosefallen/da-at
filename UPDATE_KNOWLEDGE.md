@@ -16,10 +16,17 @@ substantive modification and requires a worklog.
 
 ## Vault References
 
-During authorized knowledge maintenance, [encrypt new credentials](vault/README.md#encryption)
-needed by the operation unless the user requests another delivery method.
-Knowledge may reference an existing or newly stored credential with a
-repository-local relative link and the applicable field name. Use the
+Follow the [credential storage defaults](AGENTS.md#working-with-credentials)
+and any user instructions. When a credential is readable on the final SSH
+target, document the SSH destination and how to read the active value there.
+For example, when MySQL uses `MYSQL_ROOT_PASSWORD` in a running Compose
+container, identify the deployment directory and database service. Use
+`docker compose exec` from that directory to consume the variable inside the
+container. For a file-backed setting, give the file path and key. Keep
+retrieved values in the consuming process.
+
+For a Vault credential, link to the encrypted record using a repository-local
+relative link and give the applicable field name. Use the
 [vault decryption workflow](vault/README.md#decryption) to inject needed values
 directly into operator commands. When a knowledge tool needs to decrypt a
 record, import the [Vault library](vault/crypt/README.md#python-library) in
