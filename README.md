@@ -2,9 +2,9 @@
 
 Da'at is a Git-based framework for tracking active todos, recording project
 work, and maintaining reusable technical knowledge. It combines indexed
-Markdown, explicit working rules, copyable templates, and small supporting
-tools so that a repository can preserve both what happened and what can be used
-again.
+Markdown, explicit working rules, copyable templates, and supporting tools.
+Its SSH-key vault stores credentials alongside the knowledge and worklogs
+that reference them.
 
 ## Why Da'at?
 
@@ -35,6 +35,11 @@ for the background behind this connection.
 - [knowledge/](knowledge/INDEX.md) contains curated knowledge and scope-local
   `tools/` projects. Updates require an explicit request or a bounded reuse-driven
   migration.
+- [Vault](vault/README.md) stores credentials as encrypted YAML with a public
+  introduction and schema. Each authorized SSH key can decrypt independently.
+  Knowledge and worklogs can link to the record, and agents can read one field
+  into a command. Agents add, remove, or replace recipients on explicit user
+  request.
 - [ref-repo.sh](ref-repo.sh) creates shallow reference checkouts under the ignored
   `ref-repos/` cache, with refresh and expiration rules.
 - `_example/` directories under dynamic worklog, project-todo, and knowledge roots
@@ -76,10 +81,13 @@ for the background behind this connection.
    manual-resolve request. Abandon only on an explicit user decision to give
    up execution. Commit the removal before recording its full hash in a worklog.
    Todo project scopes remain available after their last item is removed.
+4. When authorized work produces a credential, follow the user's delivery
+   instructions or [store it in the vault](vault/README.md#encryption).
+   Knowledge and worklogs can link to the record.
 
-Keep real todos, worklogs, curated knowledge, and instance-specific tools in your
-own repository. The upstream Da'at repository contains only the framework and its
-reserved examples.
+Keep real todos, worklogs, curated knowledge, instance-specific tools, and
+vault credential records in your own repository. The upstream Da'at repository
+contains only the framework and its reserved examples.
 
 For a reference checkout, run:
 
@@ -110,7 +118,7 @@ The Da'at framework is available under the [MIT License](LICENSE), copyright
 2026 purerosefallen. This covers the framework documentation, instruction files,
 reserved examples, shared scripts, and tests supplied by this upstream project.
 
-Todos, worklogs, knowledge articles, and instance-specific tools added by
-downstream repositories are outside this license grant. Merging Da'at does not
+Todos, worklogs, knowledge articles, instance-specific tools, and vault credential
+records added by downstream repositories are outside this license grant. Merging Da'at does not
 relicense that content; consult the applicable owners and license notices.
 Existing third-party license notices must be retained.

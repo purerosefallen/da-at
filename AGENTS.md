@@ -85,6 +85,8 @@ The repository root contains these fixed files:
 - `LICENSE`: the MIT license for the Da'at framework; `README.md` describes its
   scope and the treatment of downstream content.
 - `.gitignore`: excludes the complete `/ref-repos/` cache.
+- `vault/`: instructions, the encryption and decryption tool, and storage for
+  instance credentials as encrypted YAML.
 - `ref-repo.sh`: materializes a shallow reference checkout and prints its
   absolute path.
 - `_example/`: the reserved template directory name under dynamic roots. Never
@@ -279,6 +281,23 @@ objective, the evidence or user instruction, and
 removal commit exists. Record identifiers and commit hashes rather than links
 to deleted todo files. See [UPDATE_TODOS.md](UPDATE_TODOS.md#resolve-and-abandon).
 
+## Working with Credentials
+
+For a credential produced by authorized work, follow the user's delivery
+instructions. Otherwise [encrypt it](vault/README.md#encryption) in the current
+instance and use a relative link to the record in relevant knowledge or
+worklogs. Give the field name when a reader needs only one value. Store
+credentials required by authorized knowledge maintenance using the same
+workflow. Generate a new credential while writing a worklog only on explicit
+request. A worklog can reference a credential already produced by the task.
+
+Use the [decryption instructions](vault/README.md#decryption) to inject a
+credential directly into the consuming command and check decryption success
+before invoking it. Add, remove, or replace recipients only on explicit user
+request. Follow the [recipient change workflow](vault/README.md#recipient-changes).
+Keep plaintext, private keys, and key passphrases out of the repository,
+worklogs, and command transcripts.
+
 ## Working with Todos
 
 Read `todos/INDEX.md` at the start of every task to see all active todos in this
@@ -377,6 +396,11 @@ Before committing, verify that:
 - cross-project logs link to one another;
 - no `ref-repos/` content is tracked;
 - each worklog records the validation actually performed.
+
+For vault changes, verify that each committed credential file uses the
+[encrypted record format](vault/README.md#record-format) and that its public
+metadata omits credential values. Check relative links from knowledge and
+worklogs to the credential file.
 
 For todo changes, also verify complete and synchronized root/scope indexes,
 valid statuses, unchanged project-scope navigation after removals, no examples

@@ -14,6 +14,16 @@ knowledge, and deleting knowledge always require an explicit user request;
 the exception does not authorize them. Every modification, including migration, is a
 substantive modification and requires a worklog.
 
+## Vault References
+
+During authorized knowledge maintenance, [encrypt new credentials](vault/README.md#encryption)
+needed by the operation unless the user requests another delivery method.
+Knowledge may reference an existing or newly stored credential with a
+repository-local relative link and the applicable field name. Use the
+[vault decryption workflow](vault/README.md#decryption) to inject needed values
+directly into commands. Keep plaintext credentials and private keys out of
+knowledge documents, tool code, and logs.
+
 ## Todo References
 
 Todo documents may reference specific knowledge documents with repository-local
