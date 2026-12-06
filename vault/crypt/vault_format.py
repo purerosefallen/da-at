@@ -86,6 +86,19 @@ def dump_yaml(value):
     return stream.getvalue().encode("utf-8")
 
 
+def dump_record(record):
+    data = dump_yaml(record)
+    # The YAML emitter can leave spaces at wrap points in public metadata.
+    trimmed = b"\n".join(line.rstrip(b" \t") for line in data.split(b"\n"))
+    if trimmed != data:
+        try:
+            if load_yaml(trimmed, "vault record") == record:
+                return trimmed
+        except VaultError:
+            pass
+    return data
+
+
 def nonempty_text(value):
     return isinstance(value, str) and bool(value.strip())
 
@@ -162,7 +175,7 @@ def encrypt_record(data, description, schema, public_keys):
     recipients = add_jwe_recipients(token, public_keys)
     payload = json.loads(token.serialize())
     del payload["recipients"]
-    return dump_yaml({
+    return dump_record({
         "version": VERSION,
         "description": description,
         "schema": schema,
@@ -362,7 +375,7 @@ def migrate_recipients(data, public_keys):
             "encrypted_key": entry["encrypted_key"],
         })
     record["recipients"] = sorted(updated, key=lambda entry: entry["name"])
-    return dump_yaml(record)
+    return dump_record(record)
 
 
 def edit_recipients(data, action, public_keys, removing_names, identities):
@@ -396,4 +409,4 @@ def edit_recipients(data, action, public_keys, removing_names, identities):
         updated.extend(add_jwe_recipients(token, adding))
     record["recipients"] = sorted(updated, key=lambda entry: entry["name"])
     parse_recipients(record["recipients"])
-    return dump_yaml(record)
+    return dump_record(record)

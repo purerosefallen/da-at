@@ -627,6 +627,7 @@ def test_migration_preserves_payload_wrapped_keys_and_decryption(paths):
     check_success(cli(paths, *migrate))
     assert read_record(paths) == named
     migrated_bytes = entry.read_bytes()
+    assert all(line == line.rstrip() for line in migrated_bytes.splitlines())
     check_success(cli(paths, *migrate))
     assert entry.read_bytes() == migrated_bytes
     # Runtime consumers only receive the encrypted file and the private key.
