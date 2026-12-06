@@ -294,8 +294,10 @@ that must be supplied to the target and cannot be recovered through that
 remote workflow. This includes credentials represented on the host only by a
 one-way verifier, such as a SHA-256 hash, and hardware management credentials
 for devices such as switches. Link to the encrypted record and give the field
-name where useful. Preserve existing Vault records when applying these defaults
-to new work. Generate a new credential while writing a worklog only on explicit
+name where useful. For newly created records, follow the Vault workflow for
+registering your SSH public key and selecting the authorized recipient names.
+Preserve existing Vault records when applying these defaults to new work.
+Generate a new credential while writing a worklog only on explicit
 request. A worklog can reference a credential already produced by the task.
 
 Use the [decryption instructions](vault/README.md#decryption) to inject a
@@ -404,8 +406,9 @@ Before committing, verify that:
 - no `ref-repos/` content is tracked;
 - each worklog records the validation actually performed.
 
-For vault changes, verify that each committed credential file uses the
-[encrypted record format](vault/README.md#record-format) and that its public
+For vault changes, verify that each committed credential file uses named
+recipients and SHA-512 key hashes in the
+[encrypted record format](vault/README.md#record-format), and that its public
 metadata omits credential values. Check relative links from knowledge and
 worklogs to the credential file.
 

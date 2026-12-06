@@ -1,11 +1,13 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
 import pty
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -87,17 +89,25 @@ def paths(tmp_path, monkeypatch):
     home.mkdir()
     schema = tmp_path / "test schema.yaml"
     schema.write_bytes(SCHEMA)
+    tool_dir = tmp_path / "instance" / "vault" / "crypt"
+    tool_dir.mkdir(parents=True)
+    for source in TOOL.parent.glob("*.py"):
+        shutil.copyfile(source, tool_dir / source.name)
+    registry = tool_dir.parent / "recipients"
+    registry.mkdir()
     return {
         "directory": tmp_path,
         "schema": schema,
         "record": tmp_path / "test record.yaml",
+        "tool": tool_dir / TOOL.name,
+        "registry": registry,
         "env": {**os.environ, "HOME": str(home)},
     }
 
 
 def cli(paths, *args, data=None):
     return subprocess.run(
-        [sys.executable, TOOL, *args],
+        [sys.executable, paths["tool"], *args],
         env=paths["env"],
         input=data,
         capture_output=True,
@@ -109,7 +119,10 @@ def cli(paths, *args, data=None):
 def encrypt(paths, *recipients, data=PLAINTEXT, options=()):
     arguments = []
     for recipient in recipients:
-        arguments.extend(("--recipient", recipient))
+        registration = register(paths, recipient)
+        if registration.returncode:
+            return registration
+        arguments.extend(("--recipient", recipient.stem.replace(" ", "-")))
     return cli(
         paths, "encrypt", "--description", DESCRIPTION, "--schema", paths["schema"],
         "--output", paths["record"], *arguments, *options, data=data,
@@ -118,6 +131,18 @@ def encrypt(paths, *recipients, data=PLAINTEXT, options=()):
 
 def decrypt(paths, *options):
     return cli(paths, "decrypt", paths["record"], *options)
+
+
+def register(paths, public):
+    return cli(
+        paths, "recipients", "register", "--public-key", public,
+        "--name", public.stem.replace(" ", "-"),
+    )
+
+
+def sha512_id(public):
+    blob = base64.b64decode(public.read_bytes().split()[1])
+    return "SHA512:" + hashlib.sha512(blob).hexdigest()
 
 
 def read_record(paths):
@@ -181,12 +206,13 @@ def test_mixed_recipients_share_one_payload(paths):
     assert sorted(recipient["header"]["alg"] for recipient in record["recipients"]) == [
         "ECDH-ES+A256KW", "ECDH-ES+A256KW", "RSA-OAEP-256",
     ]
-    assert all("disposable fixture" not in row["public_key"] for row in record["recipients"])
+    assert {row["name"] for row in record["recipients"]} == {public.stem for _, public in keys}
+    assert all(row.keys() == {"name", "header", "encrypted_key"} for row in record["recipients"])
     assert all(row["encrypted_key"] for row in record["recipients"])
     for private, public in keys:
         assert check_success(decrypt(paths, "--identity", private)) == PLAINTEXT
-        fingerprint = subprocess.check_output(["ssh-keygen", "-lf", public]).decode().split()[1]
-        assert fingerprint in {row["header"]["kid"] for row in record["recipients"]}
+        assert sha512_id(public) in {row["header"]["kid"] for row in record["recipients"]}
+        assert public.read_bytes().split()[1] not in paths["record"].read_bytes()
 
     # Independent JWE serialization verifies that the exported payload is interoperable.
     rsa_key = serialization.load_ssh_private_key(keys[1][0].read_bytes(), password=None)
@@ -209,6 +235,9 @@ def test_default_ssh_paths_and_explicit_override(paths):
     rsa_private, rsa_public = make_key(ssh, "id_rsa", "rsa", 2048)
     ecdsa_private, ecdsa_public = make_key(ssh, "id_ecdsa", "ecdsa", 384)
     ed_private, ed_public = make_key(ssh, "id_ed25519")
+    check_failure(encrypt(paths), b"No registered local")
+    for public in (ed_public, ecdsa_public, rsa_public):
+        check_success(register(paths, public))
     check_success(encrypt(paths))
     assert check_success(decrypt(paths)) == PLAINTEXT
     assert check_success(decrypt(paths, "--identity", ed_private)) == PLAINTEXT
@@ -221,6 +250,51 @@ def test_default_ssh_paths_and_explicit_override(paths):
     assert check_success(decrypt(paths)) == PLAINTEXT
     check_success(encrypt(paths, rsa_public, options=("--replace",)))
     assert check_success(decrypt(paths, "--identity", ed_private, "--identity", rsa_private)) == PLAINTEXT
+
+
+def test_registration_infers_name_and_rejects_conflicts(paths):
+    _, public = make_key(paths["directory"], "reader")
+    _, other = make_key(paths["directory"], "other")
+    register_command = ("recipients", "register", "--public-key")
+    check_failure(cli(paths, *register_command, public), b"Supply --name")
+    canonical = b" ".join(public.read_bytes().split()[:2])
+    for comment in (b"../reader@localhost", b"reader name@localhost"):
+        public.write_bytes(canonical + b" " + comment + b"\n")
+        check_failure(cli(paths, *register_command, public), b"Supply --name")
+    public.write_bytes(canonical + b"  reader@host.example\n")
+    check_success(cli(paths, *register_command, public))
+    stored = paths["registry"] / "reader.pub"
+    assert stored.read_bytes() == canonical + b"\n"
+    public.write_bytes(canonical + b" reader@other.example\n")
+    check_success(cli(paths, *register_command, public))
+    check_failure(cli(paths, *register_command, public, "--name", "alias"), b"another name")
+    check_failure(cli(paths, *register_command, other, "--name", "reader"), b"already registered")
+    assert stored.read_bytes() == canonical + b"\n"
+    assert list(paths["registry"].iterdir()) == [stored]
+
+
+def test_recipient_selection_exact_and_extra(paths):
+    ssh = Path(paths["env"]["HOME"]) / ".ssh"
+    ssh.mkdir()
+    own, own_public = make_key(ssh, "id_ed25519")
+    other, other_public = make_key(paths["directory"], "other")
+    check_success(register(paths, own_public))
+    check_success(register(paths, other_public))
+    check_success(encrypt(paths, other_public))
+    assert {row["name"] for row in read_record(paths)["recipients"]} == {"other"}
+    check_failure(decrypt(paths, "--identity", own), b"matches")
+    assert check_success(decrypt(paths, "--identity", other)) == PLAINTEXT
+    check_failure(encrypt(paths, options=("--recipient", "unknown", "--replace")), b"not registered")
+    check_success(encrypt(paths, options=(
+        "--extra-recipient", "other", "--extra-recipient", "id_ed25519",
+        "--extra-recipient", "other", "--replace",
+    )))
+    assert {row["name"] for row in read_record(paths)["recipients"]} == {"id_ed25519", "other"}
+    assert check_success(decrypt(paths, "--identity", own)) == PLAINTEXT
+    assert check_success(decrypt(paths, "--identity", other)) == PLAINTEXT
+    own_public.unlink()
+    check_success(encrypt(paths, options=("--self", "id_ed25519", "--replace")))
+    assert {row["name"] for row in read_record(paths)["recipients"]} == {"id_ed25519"}
 
 
 def test_selects_exact_top_level_field_and_raw_string(paths):
@@ -299,7 +373,7 @@ def test_concurrent_create_keeps_one_complete_record(paths):
     assert not list(paths["directory"].glob(".vault-*.tmp"))
 
 
-@pytest.mark.parametrize("change", ["ciphertext", "iv", "tag", "schema", "description", "public_key", "wrapped"])
+@pytest.mark.parametrize("change", ["ciphertext", "iv", "tag", "schema", "description", "kid", "wrapped"])
 def test_rejects_tampering_without_plaintext(paths, change):
     private, public = make_key(paths["directory"], "reader")
     check_success(encrypt(paths, public))
@@ -311,9 +385,9 @@ def test_rejects_tampering_without_plaintext(paths, change):
         record["schema"]["description"] = "Altered schema"
     elif change == "description":
         record["description"] = "Altered public description"
-    elif change == "public_key":
+    elif change == "kid":
         _, other = make_key(paths["directory"], "other")
-        record["recipients"][0]["public_key"] = " ".join(other.read_text().split()[:2])
+        record["recipients"][0]["header"]["kid"] = sha512_id(other)
     else:
         value = record["recipients"][0]["encrypted_key"]
         record["recipients"][0]["encrypted_key"] = ("A" if value[0] != "A" else "B") + value[1:]
@@ -367,7 +441,7 @@ def test_authenticated_plaintext_still_requires_schema_validation(paths):
     token = jwe.JWE(b"token: 123\n", protected=protected, flattened=False)
     token.add_recipient(jwk.JWK.from_pyca(key), previous["header"])
     raw_jwe = json.loads(token.serialize())
-    record["recipients"] = [{"public_key": previous["public_key"], **raw_jwe.pop("recipients")[0]}]
+    record["recipients"] = [{"name": previous["name"], **raw_jwe.pop("recipients")[0]}]
     record["payload"] = raw_jwe
     save_record(paths, record)
     check_failure(decrypt(paths, "--identity", private), b"schema")
@@ -391,7 +465,7 @@ def via_tty(paths, arguments, password, on_prompt=None):
     pid, master = pty.fork()
     if pid == 0:
         os.execve(
-            sys.executable, [sys.executable, str(TOOL), *map(str, arguments)], paths["env"]
+            sys.executable, [sys.executable, str(paths["tool"]), *map(str, arguments)], paths["env"]
         )
     data = bytearray()
     sent = False
@@ -453,18 +527,19 @@ def test_recipient_add_remove_and_replace(paths):
     third, third_public = make_key(paths["directory"], "third", "ecdsa", 384)
     fourth, fourth_public = make_key(paths["directory"], "fourth")
     check_success(encrypt(paths, first_public))
+    for public in (second_public, third_public, fourth_public):
+        check_success(register(paths, public))
     original = read_record(paths)
     original_bytes = paths["record"].read_bytes()
-    first_id = original["recipients"][0]["header"]["kid"]
     entry = paths["record"]
     base = ("recipients",)
 
-    check_failure(cli(paths, *base, "remove", entry, "--fingerprint", first_id), b"at least one")
-    check_failure(cli(paths, *base, "add", entry, "--recipient", second_public, "--identity", third))
+    check_failure(cli(paths, *base, "remove", entry, "--name", "first"), b"at least one")
+    check_failure(cli(paths, *base, "add", entry, "--recipient", "second", "--identity", third))
     assert paths["record"].read_bytes() == original_bytes
 
     check_success(cli(
-        paths, *base, "add", entry, "--recipient", second_public, "--recipient", third_public,
+        paths, *base, "add", entry, "--recipient", "second", "--recipient", "third",
         "--identity", first,
     ))
     added = read_record(paths)
@@ -475,19 +550,15 @@ def test_recipient_add_remove_and_replace(paths):
         assert check_success(decrypt(paths, "--identity", private)) == PLAINTEXT
 
     before_duplicate = entry.read_bytes()
-    check_success(cli(paths, *base, "add", entry, "--recipient", second_public))
+    check_success(cli(paths, *base, "add", entry, "--recipient", "second"))
     assert entry.read_bytes() == before_duplicate
-    check_success(cli(paths, *base, "remove", entry, "--fingerprint", first_id))
+    check_success(cli(paths, *base, "remove", entry, "--name", "first"))
     check_failure(decrypt(paths, "--identity", first))
     remaining = read_record(paths)
     assert remaining["payload"] == original["payload"]
-    second_id = next(
-        row["header"]["kid"] for row in remaining["recipients"] if row["header"]["alg"] == "RSA-OAEP-256"
-    )
-
     check_success(cli(
-        paths, *base, "replace", entry, "--fingerprint", second_id,
-        "--recipient", fourth_public, "--identity", second,
+        paths, *base, "replace", entry, "--name", "second",
+        "--recipient", "fourth", "--identity", second,
     ))
     assert read_record(paths)["payload"] == original["payload"]
     for private in (third, fourth):
@@ -501,22 +572,68 @@ def test_recipient_update_does_not_overwrite_a_concurrent_removal(paths):
     _, second_public = make_key(paths["directory"], "second")
     _, third_public = make_key(paths["directory"], "third")
     check_success(encrypt(paths, first_public, second_public))
+    check_success(register(paths, third_public))
     entry = paths["record"]
     before = read_record(paths)
-    second_id = subprocess.check_output(["ssh-keygen", "-lf", second_public]).decode().split()[1]
-
     def remove_other_recipient():
-        check_success(cli(paths, "recipients", "remove", entry, "--fingerprint", second_id))
+        check_success(cli(paths, "recipients", "remove", entry, "--name", "second"))
 
-    command = ("recipients", "add", entry, "--recipient", third_public, "--identity", first)
+    command = ("recipients", "add", entry, "--recipient", "third", "--identity", first)
     status, output = via_tty(paths, command, password, on_prompt=remove_other_recipient)
     assert status != 0 and b"record changed" in output
     assert SECRET.encode() not in output
     after = read_record(paths)
     assert after["payload"] == before["payload"]
     assert after["recipients"] == [
-        row for row in before["recipients"] if row["header"]["kid"] != second_id
+        row for row in before["recipients"] if row["name"] != "second"
     ]
+
+
+def test_migration_preserves_payload_wrapped_keys_and_decryption(paths):
+    keys = [
+        make_key(paths["directory"], "reader-ed25519"),
+        make_key(paths["directory"], "reader-ecdsa", "ecdsa", 384),
+        make_key(paths["directory"], "reader-rsa", "rsa", 2048),
+    ]
+    check_success(encrypt(paths, *(public for _, public in keys)))
+    named = read_record(paths)
+    by_name = {public.stem: public for _, public in keys}
+    legacy = {**named, "recipients": []}
+    for row in named["recipients"]:
+        public = by_name[row["name"]]
+        legacy["recipients"].append({
+            "public_key": b" ".join(public.read_bytes().split()[:2]).decode("ascii"),
+            "header": {
+                **row["header"],
+                "kid": subprocess.check_output(["ssh-keygen", "-lf", public]).decode().split()[1],
+            },
+            "encrypted_key": row["encrypted_key"],
+        })
+    save_record(paths, legacy)
+    entry = paths["record"]
+    legacy_bytes = entry.read_bytes()
+    migrate = ("recipients", "migrate", entry)
+    check_failure(cli(paths, "recipients", "remove", entry, "--name", "reader-rsa"), b"Migrate")
+    for private, _ in keys:
+        assert check_success(decrypt(paths, "--identity", private)) == PLAINTEXT
+    last_public = keys[-1][1]
+    (paths["registry"] / last_public.name).unlink()
+    check_failure(cli(paths, *migrate, "--dry-run"), b"No registered name")
+    check_failure(cli(paths, *migrate), b"No registered name")
+    assert entry.read_bytes() == legacy_bytes
+    check_success(register(paths, last_public))
+    check_success(cli(paths, *migrate, "--dry-run"))
+    assert entry.read_bytes() == legacy_bytes
+    check_success(cli(paths, *migrate))
+    assert read_record(paths) == named
+    migrated_bytes = entry.read_bytes()
+    check_success(cli(paths, *migrate))
+    assert entry.read_bytes() == migrated_bytes
+    # Runtime consumers only receive the encrypted file and the private key.
+    shutil.rmtree(paths["registry"])
+    for private, _ in keys:
+        assert check_success(decrypt(paths, "--identity", private)) == PLAINTEXT
+        assert decrypt_bytes(entry, identities=[private]) == PLAINTEXT
 
 
 def test_command_substitution_checks_exit_status(paths):
@@ -528,7 +645,7 @@ def test_command_substitution_checks_exit_status(paths):
         token="$("$1" "$2" decrypt "$3" --field token --raw --identity "$4")" &&
           printf '[%s]' "$token"
     '''
-    command = ["sh", "-c", script, "sh", sys.executable, TOOL, paths["record"]]
+    command = ["sh", "-c", script, "sh", sys.executable, paths["tool"], paths["record"]]
     result = subprocess.run([*command, private], capture_output=True, check=True)
     assert result.stdout == b"[" + SECRET.encode() + b"]"
     failure = subprocess.run([*command, wrong], capture_output=True)

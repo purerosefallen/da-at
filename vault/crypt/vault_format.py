@@ -24,10 +24,12 @@ from ssh_keys import (
     VaultError,
     as_jwk,
     ephemeral_curve,
+    legacy_recipient_id,
     matching_identity,
     parse_public_key,
     public_line,
     recipient_id,
+    recipient_name,
     wrapping_algorithm,
 )
 
@@ -171,15 +173,18 @@ def encrypt_record(data, description, schema, public_keys):
 
 def add_jwe_recipients(token, public_keys):
     """Wrap the current JWE content key for each supplied SSH public key."""
-    for kid, (_, key) in sorted(public_keys.items()):
+    names = {}
+    for name, key in sorted(public_keys.items()):
+        kid = recipient_id(public_line(key))
+        names[kid] = name
         try:
             token.add_recipient(as_jwk(key), header={"alg": wrapping_algorithm(key), "kid": kid})
         except (jwe.InvalidJWEData, ValueError, TypeError):
             raise VaultError("Could not encrypt for a recipient SSH public key.") from None
     return [
-        {"public_key": public_keys[recipient["header"]["kid"]][0].decode("ascii"), **recipient}
+        {"name": names[recipient["header"]["kid"]], **recipient}
         for recipient in json.loads(token.serialize())["recipients"]
-        if recipient["header"]["kid"] in public_keys
+        if recipient["header"]["kid"] in names
     ]
 
 
@@ -230,38 +235,64 @@ def parse_recipients(entries):
     if not isinstance(entries, list) or not entries:
         raise VaultError("Vault record must contain at least one recipient.")
     recipients = {}
+    names = set()
+    named = isinstance(entries[0], dict) and "name" in entries[0]
+    field = "name" if named else "public_key"
     for entry in entries:
-        if (
-            not isinstance(entry, dict)
-            or entry.keys() != {"public_key", "header", "encrypted_key"}
-            or not isinstance(entry["public_key"], str)
-        ):
+        if not isinstance(entry, dict) or entry.keys() != {field, "header", "encrypted_key"}:
             raise VaultError("Invalid recipient in vault record.")
-        key = parse_public_key(entry["public_key"].encode("utf-8"))
-        line = public_line(key)
-        kid = recipient_id(line)
-        if entry["public_key"] != line.decode("ascii") or kid in recipients:
-            raise VaultError("Vault recipient keys must be canonical and unique.")
-        algorithm = wrapping_algorithm(key)
         header = entry["header"]
-        expected_fields = {"alg", "kid", "epk"} if algorithm == ECDH_WRAP else {"alg", "kid"}
         if (
             not isinstance(header, dict)
-            or header.keys() != expected_fields
-            or header["kid"] != kid
-            or header["alg"] != algorithm
+            or header.get("alg") not in (ECDH_WRAP, RSA_WRAP)
+            or not isinstance(header.get("kid"), str)
         ):
-            raise VaultError("Vault recipient header does not match its SSH public key.")
-        wrapped_key = decode_base64url(entry["encrypted_key"])
-        if algorithm == ECDH_WRAP:
-            validate_ephemeral_key(header["epk"], ephemeral_curve(key))
-            key_length = 40  # 32-byte AES key plus 8 bytes of AES Key Wrap overhead.
+            raise VaultError("Invalid JWE recipient header.")
+        kid = header["kid"]
+        if kid in recipients:
+            raise VaultError("Vault recipient keys must be unique.")
+        validate_recipient_header(header, len(decode_base64url(entry["encrypted_key"])))
+
+        if named:
+            name = recipient_name(entry["name"]).casefold()
+            if name in names or not re.fullmatch(r"SHA512:[0-9a-f]{128}", kid):
+                raise VaultError("Invalid or duplicate named recipient in vault record.")
+            names.add(name)
         else:
-            key_length = (key.key_size + 7) // 8
-        if len(wrapped_key) != key_length:
-            raise VaultError("Invalid wrapped content key.")
+            if not isinstance(entry["public_key"], str):
+                raise VaultError("Invalid recipient in vault record.")
+            key = parse_public_key(entry["public_key"].encode("utf-8"))
+            line = public_line(key)
+            if entry["public_key"] != line.decode("ascii") or kid != legacy_recipient_id(line):
+                raise VaultError("Vault recipient header does not match its canonical SSH public key.")
+            validate_recipient_key(entry, key)
         recipients[kid] = {"header": header, "encrypted_key": entry["encrypted_key"]}
     return recipients
+
+
+def validate_recipient_header(header, wrapped_length):
+    if header["alg"] == ECDH_WRAP:
+        if header.keys() != {"alg", "kid", "epk"} or not isinstance(header["epk"], dict):
+            raise VaultError("Invalid JWE recipient header.")
+        curve = header["epk"].get("crv")
+        if not isinstance(curve, str) or curve not in COORDINATE_LENGTHS:
+            raise VaultError("Invalid JWE ephemeral public key.")
+        validate_ephemeral_key(header["epk"], curve)
+        if wrapped_length != 40:  # 32-byte AES key plus 8 bytes of AES Key Wrap overhead.
+            raise VaultError("Invalid wrapped content key.")
+    elif header.keys() != {"alg", "kid"} or wrapped_length < 256:
+        raise VaultError("Invalid RSA JWE recipient.")
+
+
+def validate_recipient_key(entry, key):
+    header = entry["header"]
+    if header["alg"] != wrapping_algorithm(key):
+        raise VaultError("Vault recipient algorithm does not match its SSH public key.")
+    if header["alg"] == ECDH_WRAP:
+        if header["epk"]["crv"] != ephemeral_curve(key):
+            raise VaultError("Vault recipient curve does not match its SSH public key.")
+    elif len(decode_base64url(entry["encrypted_key"])) != (key.key_size + 7) // 8:
+        raise VaultError("Invalid wrapped content key for the recipient SSH public key.")
 
 
 def validate_ephemeral_key(epk, curve):
@@ -300,7 +331,9 @@ def parse_record(data):
 
 
 def open_record(record, recipients, identities, *, passphrase=None):
-    kid, key = matching_identity(identities, recipients, passphrase=passphrase)
+    identify = recipient_id if "name" in record["recipients"][0] else legacy_recipient_id
+    kid, key = matching_identity(identities, recipients, identify=identify, passphrase=passphrase)
+    validate_recipient_key(recipients[kid], key.public_key())
     token = jwe.JWE(algs=ALGORITHMS)
     serialized = json.dumps({**record["payload"], "recipients": [recipients[kid]]})
     try:
@@ -313,22 +346,54 @@ def open_record(record, recipients, identities, *, passphrase=None):
     return token, value
 
 
-def edit_recipients(data, action, public_keys, fingerprints, identities):
+def migrate_recipients(data, public_keys):
+    record, _ = parse_record(data)
+    if "name" in record["recipients"][0]:
+        return data
+    names = {recipient_id(public_line(key)): name for name, key in public_keys.items()}
+    updated = []
+    for entry in record["recipients"]:
+        kid = recipient_id(entry["public_key"].encode("ascii"))
+        if kid not in names:
+            raise VaultError("No registered name matches a legacy recipient SSH public key.")
+        updated.append({
+            "name": names[kid],
+            "header": {**entry["header"], "kid": kid},
+            "encrypted_key": entry["encrypted_key"],
+        })
+    record["recipients"] = sorted(updated, key=lambda entry: entry["name"])
+    return dump_yaml(record)
+
+
+def edit_recipients(data, action, public_keys, removing_names, identities):
     record, recipients = parse_record(data)
-    removing = set(fingerprints or ())
-    if removing - recipients.keys():
-        raise VaultError("Requested SSH recipient fingerprint is not in the record.")
-    adding = public_keys.keys() - recipients.keys()
+    if "name" not in record["recipients"][0]:
+        raise VaultError("Migrate the legacy vault record before editing its recipients.")
+    entries = {entry["name"]: entry for entry in record["recipients"]}
+    removing = {recipient_name(name) for name in removing_names}
+    if removing - entries.keys():
+        raise VaultError("Requested SSH recipient name is not in the record.")
+    adding = {}
+    for name, key in public_keys.items():
+        kid = recipient_id(public_line(key))
+        if name in entries:
+            if entries[name]["header"]["kid"] != kid:
+                raise VaultError("Registered recipient key differs from the key used in this record.")
+        elif kid in recipients:
+            raise VaultError("The SSH public key is already a recipient under another name.")
+        else:
+            adding[name] = key
     if action == "replace" and not adding:
         raise VaultError("The replacement SSH public key is already a recipient.")
     if not removing and not adding:
         return data
-    if not (recipients.keys() - removing or adding):
+    if not (entries.keys() - removing or adding):
         raise VaultError("A vault record must keep at least one recipient.")
 
-    updated = [entry for entry in record["recipients"] if entry["header"]["kid"] not in removing]
+    updated = [entry for name, entry in entries.items() if name not in removing]
     if adding:
         token, _ = open_record(record, recipients, identities)
-        updated.extend(add_jwe_recipients(token, {kid: public_keys[kid] for kid in adding}))
-    record["recipients"] = sorted(updated, key=lambda entry: entry["header"]["kid"])
+        updated.extend(add_jwe_recipients(token, adding))
+    record["recipients"] = sorted(updated, key=lambda entry: entry["name"])
+    parse_recipients(record["recipients"])
     return dump_yaml(record)

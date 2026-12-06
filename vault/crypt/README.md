@@ -22,29 +22,58 @@ vault() {
 }
 ```
 
+## Registering Recipients
+
+Register your own existing SSH public key under your GitHub username if you
+have no recipient in the instance. Use the public key for the private key
+you intend to use for decryption.
+
+```sh
+vault recipients register --name your-github-username --public-key ~/.ssh/id_ed25519.pub
+```
+
+When a requested recipient is missing and the user supplies their public key,
+register the supplied file. With no `--name`, the tool uses the part of the
+key comment before its first `@`. A comment of `alice@laptop` gives the name
+`alice`. Supply `--name` if the comment has no valid name before an `@`.
+
+```sh
+vault recipients register --public-key /path/to/alice.pub
+```
+
+Review and commit the canonical public key in the
+[recipient directory](../recipients/INDEX.md). Registering the same key under
+the same name is safe to repeat. Each name and each key must be unique.
+Supported keys are Ed25519, RSA of at least 2048 bits, and the NIST P-256,
+P-384, and P-521 ECDSA keys.
+
 ## Encryption
 
 ```sh
 vault encrypt --description "Bootstrap credentials for the reporting database" \
   --schema /path/to/public-schema.yaml \
-  --recipient /path/to/operator.pub --recipient /path/to/recovery.pub \
+  --recipient operator --recipient recovery \
   --output "$entry" < /path/to/authorized-plaintext-input.yaml
 ```
 
 Use an existing parent directory for `--output`. Plaintext input defaults to
 stdin. `--input FILE` reads an existing caller-supplied file. The tool accepts
-`--input -` for an explicit stdin source. The only file the encryption
-command creates contains encrypted data. An existing output is protected
+`--input -` for an explicit stdin source. The output file contains encrypted
+data and public metadata. An existing output is protected
 unless the caller requests `--replace`, and the new record is published
 atomically.
 
-Each `--recipient` takes one OpenSSH public key file. With no explicit
-recipients, the tool uses the first existing file among
-`~/.ssh/id_ed25519.pub`, `~/.ssh/id_ecdsa.pub`, and `~/.ssh/id_rsa.pub`.
-Provide the full recipient list when sharing or changing access. Supported
-keys are Ed25519, RSA of at least 2048 bits, and the NIST P-256, P-384, and
-P-521 ECDSA keys. DSA, hardware-backed SSH key formats, and SSH certificates
-produce an unsupported-key error.
+| Requested recipients | Arguments |
+| --- | --- |
+| Only yourself | Omit recipient arguments. |
+| Exact list | Repeat `--recipient NAME` for each authorized recipient. |
+| Yourself plus extra recipients | Repeat `--extra-recipient NAME` for each extra recipient. |
+
+When your own name is needed, the tool tries `~/.ssh/id_ed25519.pub`,
+`~/.ssh/id_ecdsa.pub`, and `~/.ssh/id_rsa.pub` in that order and uses the
+first registered key it finds. Use `--self NAME` to select your own registered
+key explicitly, including when it lives at a custom path. The explicit list
+and extra-recipient arguments are mutually exclusive.
 
 For a runtime producer, supply the YAML through a pipe or another stdin source
 without persisting plaintext in the instance. A compliant public schema looks
@@ -100,26 +129,44 @@ A decryption failure raises `VaultError` with a diagnostic suitable for logs.
 
 ## Recipient Changes
 
-Run these commands only on explicit request from the user. Copy a recipient
-fingerprint from `recipients[].header.kid` in the record. The private key used
-by `add` or `replace` must belong to a recipient already in the record. If
+Run these commands only on explicit request from the user. Use names from
+`recipients[].name` for existing entries and registered names for new ones.
+The private key used by `add` or `replace` must belong to an existing recipient. If
 `--identity` is omitted, the same default paths as decryption apply.
 
 ```sh
-vault recipients add "$entry" --recipient /path/to/new.pub \
+vault recipients add "$entry" --recipient new-reader \
   --identity /path/to/current-private-key
-vault recipients remove "$entry" --fingerprint "$old_fingerprint"
-vault recipients replace "$entry" --fingerprint "$old_fingerprint" \
-  --recipient /path/to/new.pub --identity /path/to/current-private-key
+vault recipients remove "$entry" --name old-reader
+vault recipients replace "$entry" --name old-reader \
+  --recipient new-reader --identity /path/to/current-private-key
 ```
 
-Repeat `--recipient` to add several recipients, or `--fingerprint` to remove
+Repeat `--recipient` to add several recipients, or `--name` to remove
 several. Adding an existing key leaves that entry as it is. Removal needs no
 private key and keeps at least one recipient. Replacement changes one entry in
 a single update. The commands keep the existing payload intact and report a
 conflict if the file changes before their edit can be published. Agent
 authorization and historical access are covered in the
 [vault workflow](../README.md#recipient-changes).
+
+## Migrating Existing Records
+
+Register the exact public key of each existing recipient. Run the dry run for
+every in-scope record before writing any changes. The tool matches each inline
+key to a unique registered name and reports a missing or ambiguous mapping as
+an error.
+
+```sh
+vault recipients migrate "$entry" --dry-run
+vault recipients migrate "$entry"
+```
+
+Migration uses the public metadata to update the recipient list in place and
+preserves the protected header, IV, ciphertext, authentication tag, and each
+recipient's wrapped key and ECDH parameters. Repeating the migration on a named
+record leaves its bytes intact. Migrate a legacy record before using the
+name-based recipient changes.
 
 ## Tests
 

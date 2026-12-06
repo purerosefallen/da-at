@@ -4,6 +4,7 @@ import base64
 import getpass
 import hashlib
 import os
+import re
 import warnings
 from pathlib import Path
 
@@ -59,9 +60,21 @@ def parse_public_key(data):
 
 
 def recipient_id(line):
+    """Return the key identifier for named recipient records."""
+    blob = base64.b64decode(line.split()[1])
+    return "SHA512:" + hashlib.sha512(blob).hexdigest()
+
+
+def legacy_recipient_id(line):
     blob = base64.b64decode(line.split()[1])
     digest = base64.b64encode(hashlib.sha256(blob).digest()).rstrip(b"=")
     return "SHA256:" + digest.decode("ascii")
+
+
+def recipient_name(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise VaultError("Invalid recipient name. Use letters, digits, dots, underscores or hyphens.")
+    return name
 
 
 def wrapping_algorithm(key):
@@ -88,25 +101,6 @@ def as_jwk(key):
         raise VaultError("Invalid SSH key for vault encryption.") from None
 
 
-def read_public_keys(paths):
-    if not paths:
-        directory = Path.home() / ".ssh"
-        paths = [directory / (name + ".pub") for name in DEFAULT_KEYS]
-        paths = [path for path in paths if present(path)][:1]
-        if not paths:
-            raise VaultError("No default SSH public key found. Supply --recipient.")
-    keys = {}
-    for path in paths:
-        try:
-            data = path.expanduser().read_bytes()
-        except OSError:
-            raise VaultError("Could not read a recipient public key file.") from None
-        key = parse_public_key(data)
-        line = public_line(key)
-        keys[recipient_id(line)] = (line, key)
-    return keys
-
-
 def present(path):
     # A dangling default symlink is a configured file and should report an error.
     return path.exists() or path.is_symlink()
@@ -124,7 +118,7 @@ def read_passphrase():
     return value.encode("utf-8")
 
 
-def matching_identity(paths, recipients, *, passphrase=None):
+def matching_identity(paths, recipients, *, identify=recipient_id, passphrase=None):
     """Try plain identities first, then unlock applicable encrypted ones."""
     if not paths:
         directory = Path.home() / ".ssh"
@@ -148,7 +142,7 @@ def matching_identity(paths, recipients, *, passphrase=None):
         )
         try:
             key = loader(data, password=None)
-            kid = recipient_id(public_line(key.public_key()))
+            kid = identify(public_line(key.public_key()))
         except TypeError:
             encrypted.append((path, loader, data))
         except (ValueError, UnsupportedAlgorithm, VaultError):
@@ -158,12 +152,12 @@ def matching_identity(paths, recipients, *, passphrase=None):
                 return kid, key
 
     # An adjacent public key is a hint for prompt order only. It may be stale.
-    encrypted.sort(key=lambda item: not public_key_matches(item[0], recipients))
+    encrypted.sort(key=lambda item: not public_key_matches(item[0], recipients, identify))
     for _, loader, data in encrypted:
         try:
             password = read_passphrase() if passphrase is None else passphrase
             key = loader(data, password=password)
-            kid = recipient_id(public_line(key.public_key()))
+            kid = identify(public_line(key.public_key()))
         except VaultError as error:
             errors.append(error)
         except (TypeError, ValueError, UnsupportedAlgorithm):
@@ -177,9 +171,9 @@ def matching_identity(paths, recipients, *, passphrase=None):
     raise VaultError("No SSH private key matches an authorized recipient.")
 
 
-def public_key_matches(private_path, recipients):
+def public_key_matches(private_path, recipients, identify):
     try:
         key = parse_public_key(private_path.with_name(private_path.name + ".pub").read_bytes())
     except (OSError, VaultError):
         return False
-    return recipient_id(public_line(key)) in recipients
+    return identify(public_line(key)) in recipients

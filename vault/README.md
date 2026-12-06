@@ -6,6 +6,7 @@ plaintext, and the entries for its authorized SSH public keys. Any one matching
 private key can read the record.
 
 - [Encryption and decryption tool](crypt/README.md)
+- [Recipient directory](recipients/INDEX.md)
 - [Credential storage paths](credentials/INDEX.md)
 
 ## Record Format
@@ -18,7 +19,7 @@ Each version 1 record is one YAML 1.2 document with these fields.
 | `description` | Public introduction to the credential and its purpose. |
 | `schema` | A manually written JSON Schema for the plaintext, embedded as YAML. |
 | `payload` | The JWE protected header, IV, ciphertext, and authentication tag. |
-| `recipients` | One entry per authorized SSH key. Each contains the canonical `public_key`, its JWE `header`, and its `encrypted_key`. |
+| `recipients` | One entry per authorized SSH key, with its registered `name`, JWE `header`, and `encrypted_key`. |
 
 The plaintext is a single UTF-8 YAML 1.2 object with JSON-compatible values.
 Its schema uses JSON Schema Draft 2020-12, declares `type: object` and
@@ -26,7 +27,7 @@ Its schema uses JSON Schema Draft 2020-12, declares `type: object` and
 object and each top-level property. Choose the required properties explicitly
 and quote string values that YAML would otherwise resolve as another type.
 Schema references are fragments in the same document. The introduction,
-schema, path, public keys, and fingerprints are visible to anyone who can read
+schema, path, recipient names and key hashes are visible to anyone who can read
 the repository. Keep credentials out of public descriptions, schema literals,
 defaults, and examples.
 
@@ -35,37 +36,51 @@ wraps the content key separately for each recipient. It uses RSA-OAEP-256 for
 RSA and ECDH-ES+A256KW for ECDSA or Ed25519. Ed25519 public and private keys
 are converted to X25519 using libsodium. The JWE protected header authenticates
 a SHA-256 digest of the record version, introduction, and schema. The digest
-uses compact JSON with ASCII escapes and sorted object keys. Each recipient
-entry carries the OpenSSH SHA256 fingerprint and wrapping algorithm, plus the
-ephemeral public key for ECDH. The tool checks that the header matches its public
-key. Recipient entries are independently editable so a user can remove a
-recipient without an SSH private key. See
+uses compact JSON with ASCII escapes and sorted object keys. Each recipient's
+`header.kid` contains `SHA512:` followed by 128 lowercase hexadecimal digits,
+computed from the decoded OpenSSH public key blob. The header carries the
+wrapping algorithm and ephemeral public key for ECDH. Decryption derives
+the key hash from the SSH private key and checks that the wrapping algorithm
+and its parameters match that key. Names reference the public keys in
+`recipients/<name>.pub`. The record and private key are sufficient for
+decryption. Recipient entries are independently editable, so removal can
+operate on public metadata. See
 [JWE](https://www.rfc-editor.org/rfc/rfc7516.html),
 [JWA](https://www.rfc-editor.org/rfc/rfc7518.html), and
 [X25519 in JOSE](https://www.rfc-editor.org/rfc/rfc8037.html).
+
+The tool also reads version 1 records with inline public keys and SHA256
+fingerprints. The [migration command](crypt/README.md#migrating-existing-records)
+updates their recipient metadata using the registered names and SHA-512 hashes.
+Both layouts share the same authenticated payload format.
 
 ## Encryption
 
 Follow the user's delivery instructions and the
 [credential storage defaults](../AGENTS.md#working-with-credentials).
 Confirm the intended recipient can use the selected private key before
-creating the service credential when possible. For a shared credential,
-pass the public key of each authorized recipient explicitly.
+creating the service credential when possible. If your own recipient is
+missing, register your existing SSH public key under your GitHub username.
+Register a supplied public key for a missing recipient using the
+[tool instructions](crypt/README.md#registering-recipients).
 
 1. Choose a stable path from the [credential storage paths](credentials/INDEX.md)
    and create its parent directory.
 2. Write the public schema and prepare the public introduction. Provide the
    plaintext YAML at runtime through stdin or an existing authorized input file.
-3. Run `encrypt` and commit the resulting YAML. Record a relative Markdown link
-   and, when useful, the field name in authorized knowledge or worklogs.
+3. Run `encrypt` and commit the resulting YAML. The default is your own
+   registered key only. Pass `--recipient NAME` for an exact list or
+   `--extra-recipient NAME` for your key plus the listed recipients.
+   Record a relative Markdown link and, when useful, the field name in
+   authorized knowledge or worklogs.
 
 Use this workflow for credentials selected for Vault storage during authorized
 knowledge maintenance. Generate a new credential while writing a worklog only
 when the user explicitly requests it. A worklog can reference a credential
 created during the underlying task.
 
-Review the public keys and metadata before committing, and use Git's write
-controls and history to establish who wrote the record.
+Review the recipient names and public metadata before committing. Use Git's
+write controls and history to establish who wrote the record.
 
 ## Recipient Changes
 
