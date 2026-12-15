@@ -207,12 +207,13 @@ def test_mixed_recipients_share_one_payload(paths):
         "ECDH-ES+A256KW", "ECDH-ES+A256KW", "RSA-OAEP-256",
     ]
     assert {row["name"] for row in record["recipients"]} == {public.stem for _, public in keys}
-    assert all(row.keys() == {"name", "header", "encrypted_key"} for row in record["recipients"])
+    assert all(row.keys() == {"name", "public_key", "header", "encrypted_key"} for row in record["recipients"])
     assert all(row["encrypted_key"] for row in record["recipients"])
     for private, public in keys:
         assert check_success(decrypt(paths, "--identity", private)) == PLAINTEXT
-        assert sha512_id(public) in {row["header"]["kid"] for row in record["recipients"]}
-        assert public.read_bytes().split()[1] not in paths["record"].read_bytes()
+        row = next(row for row in record["recipients"] if row["name"] == public.stem)
+        assert row["header"]["kid"] == sha512_id(public)
+        assert row["public_key"] == " ".join(public.read_text().split()[:2])
 
     # Independent JWE serialization verifies that the exported payload is interoperable.
     rsa_key = serialization.load_ssh_private_key(keys[1][0].read_bytes(), password=None)
@@ -441,7 +442,7 @@ def test_authenticated_plaintext_still_requires_schema_validation(paths):
     token = jwe.JWE(b"token: 123\n", protected=protected, flattened=False)
     token.add_recipient(jwk.JWK.from_pyca(key), previous["header"])
     raw_jwe = json.loads(token.serialize())
-    record["recipients"] = [{"name": previous["name"], **raw_jwe.pop("recipients")[0]}]
+    record["recipients"] = [{**previous, **raw_jwe.pop("recipients")[0]}]
     record["payload"] = raw_jwe
     save_record(paths, record)
     check_failure(decrypt(paths, "--identity", private), b"schema")
@@ -544,6 +545,10 @@ def test_recipient_add_remove_and_replace(paths):
     ))
     added = read_record(paths)
     assert len(added["recipients"]) == 3
+    for row in added["recipients"]:
+        public = paths["registry"] / (row["name"] + ".pub")
+        assert row["public_key"] == public.read_text().strip()
+        assert row["header"]["kid"] == sha512_id(public)
     assert added["payload"] == original["payload"]
     assert original["recipients"][0] in added["recipients"]
     for private in (first, second, third):
@@ -589,7 +594,8 @@ def test_recipient_update_does_not_overwrite_a_concurrent_removal(paths):
     ]
 
 
-def test_migration_preserves_payload_wrapped_keys_and_decryption(paths):
+@pytest.mark.parametrize("layout", ["inline", "named"])
+def test_migration_preserves_payload_wrapped_keys_and_decryption(paths, layout):
     keys = [
         make_key(paths["directory"], "reader-ed25519"),
         make_key(paths["directory"], "reader-ecdsa", "ecdsa", 384),
@@ -601,6 +607,9 @@ def test_migration_preserves_payload_wrapped_keys_and_decryption(paths):
     legacy = {**named, "recipients": []}
     for row in named["recipients"]:
         public = by_name[row["name"]]
+        if layout == "named":
+            legacy["recipients"].append({k: v for k, v in row.items() if k != "public_key"})
+            continue
         legacy["recipients"].append({
             "public_key": b" ".join(public.read_bytes().split()[:2]).decode("ascii"),
             "header": {
@@ -621,6 +630,14 @@ def test_migration_preserves_payload_wrapped_keys_and_decryption(paths):
     check_failure(cli(paths, *migrate, "--dry-run"), b"No registered name")
     check_failure(cli(paths, *migrate), b"No registered name")
     assert entry.read_bytes() == legacy_bytes
+    if layout == "named":
+        _, wrong = make_key(paths["directory"], "wrong-key", "rsa", 2048)
+        check_success(cli(paths, "recipients", "register", "--name", last_public.stem,
+                          "--public-key", wrong))
+        check_failure(cli(paths, *migrate, "--dry-run"), b"differs")
+        check_failure(cli(paths, *migrate), b"differs")
+        assert entry.read_bytes() == legacy_bytes
+        (paths["registry"] / last_public.name).unlink()
     check_success(register(paths, last_public))
     check_success(cli(paths, *migrate, "--dry-run"))
     assert entry.read_bytes() == legacy_bytes
@@ -635,6 +652,22 @@ def test_migration_preserves_payload_wrapped_keys_and_decryption(paths):
     for private, _ in keys:
         assert check_success(decrypt(paths, "--identity", private)) == PLAINTEXT
         assert decrypt_bytes(entry, identities=[private]) == PLAINTEXT
+
+
+def test_validate_all_inline_keys_and_reject_mixed_layouts(paths):
+    first, second = [make_key(paths["directory"], name) for name in ("alice", "bob")]
+    check_success(encrypt(paths, first[1], second[1]))
+    record = read_record(paths)
+    entry = record["recipients"][1]
+    entry["public_key"] = record["recipients"][0]["public_key"]
+    save_record(paths, record)
+    check_failure(decrypt(paths, "--identity", first[0]), b"canonical")
+    entry["public_key"] = second[1].read_text().strip()  # Includes a comment.
+    save_record(paths, record)
+    check_failure(decrypt(paths, "--identity", first[0]), b"canonical")
+    del entry["public_key"]
+    save_record(paths, record)
+    check_failure(decrypt(paths, "--identity", first[0]), b"Invalid recipient")
 
 
 def test_command_substitution_checks_exit_status(paths):

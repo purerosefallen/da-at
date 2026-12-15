@@ -407,9 +407,10 @@ Before committing, verify that:
 - each worklog records the validation actually performed.
 
 For vault changes, verify that each committed credential file uses named
-recipients and SHA-512 key hashes in the
+recipients, canonical OpenSSH public keys and SHA-512 key hashes in the
 [encrypted record format](vault/README.md#record-format), and that its public
-metadata omits credential values. Check relative links from knowledge and
+metadata omits credential values. Verify each key and name against the
+recipient directory. Check relative links from knowledge and
 worklogs to the credential file.
 
 For todo changes, also verify complete and synchronized root/scope indexes,

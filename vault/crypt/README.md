@@ -103,7 +103,9 @@ tool uses the path in `DAAT_VAULT_IDENTITY`, or tries `~/.ssh/id_ed25519`,
 OpenSSH and PEM private keys of the supported types. Supply
 `DAAT_VAULT_PASSPHRASE` for noninteractive decryption of a protected key.
 Otherwise a protected key requires an interactive controlling terminal.
-The tool opens key files directly.
+The tool reads private keys directly. It checks each embedded public key
+against its identifier and wrapping parameters. Decryption works without the
+recipient directory.
 
 The full output is the original YAML document. `--field` selects a literal
 top-level name and writes its value as YAML. Add `--raw` to output an exact
@@ -153,9 +155,12 @@ authorization and historical access are covered in the
 ## Migrating Existing Records
 
 Register the exact public key of each existing recipient. Run the dry run for
-every in-scope record before writing any changes. The tool matches each inline
-key to a unique registered name and reports a missing or ambiguous mapping as
-an error.
+every in-scope record before writing changes. The tool matches older inline
+keys to unique registered names. For named records it verifies the SHA-512
+identifier against the exact registered name before copying the canonical
+OpenSSH key into `public_key`. Missing or conflicting mappings stop migration.
+Update readers and rebuild images containing the library before publishing
+migrated records.
 
 ```sh
 vault recipients migrate "$entry" --dry-run
@@ -164,8 +169,9 @@ vault recipients migrate "$entry"
 
 Migration uses the public metadata to update the recipient list in place and
 preserves the protected header, IV, ciphertext, authentication tag, and each
-recipient's wrapped key and ECDH parameters. Repeating the migration on a named
-record leaves its bytes intact. Migrate a legacy record before using the
+recipient's wrapped key and ECDH parameters. Repeating migration on a
+complete record verifies the registry and leaves its bytes intact.
+Migrate a legacy record before using the
 name-based recipient changes.
 
 ## Tests

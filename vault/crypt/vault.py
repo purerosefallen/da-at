@@ -42,7 +42,7 @@ def arguments(argv):
     register.add_argument("--public-key", required=True, type=Path)
     register.add_argument("--name", help="defaults to the part of the SSH comment before @")
 
-    migrate = actions.add_parser("migrate", help="convert a legacy record to named recipients")
+    migrate = actions.add_parser("migrate", help="verify and complete recipient names, SSH keys and hashes")
     migrate.add_argument("file", type=Path)
     migrate.add_argument("--dry-run", action="store_true", help="check the migration without writing")
 
@@ -133,7 +133,7 @@ def change_recipients(args):
     if args.action == "migrate":
         updated = migrate_recipients(data, registered_keys(RECIPIENT_DIRECTORY))
         if args.dry_run:
-            print("Record can be migrated." if updated != data else "Record already uses named recipients.")
+            print("Record can be migrated." if updated != data else "Record already includes verified names, public keys and hashes.")
             return
     else:
         keys, removing = {}, ()

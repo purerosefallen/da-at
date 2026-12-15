@@ -19,7 +19,7 @@ Each version 1 record is one YAML 1.2 document with these fields.
 | `description` | Public introduction to the credential and its purpose. |
 | `schema` | A manually written JSON Schema for the plaintext, embedded as YAML. |
 | `payload` | The JWE protected header, IV, ciphertext, and authentication tag. |
-| `recipients` | One entry per authorized SSH key, with its registered `name`, JWE `header`, and `encrypted_key`. |
+| `recipients` | One entry per authorized SSH key, with its registered `name`, canonical OpenSSH `public_key`, JWE `header`, and `encrypted_key`. |
 
 The plaintext is a single UTF-8 YAML 1.2 object with JSON-compatible values.
 Its schema uses JSON Schema Draft 2020-12, declares `type: object` and
@@ -27,8 +27,8 @@ Its schema uses JSON Schema Draft 2020-12, declares `type: object` and
 object and each top-level property. Choose the required properties explicitly
 and quote string values that YAML would otherwise resolve as another type.
 Schema references are fragments in the same document. The introduction,
-schema, path, recipient names and key hashes are visible to anyone who can read
-the repository. Keep credentials out of public descriptions, schema literals,
+schema, path, recipient names, public keys and key hashes are visible to
+anyone who can read the repository. Keep credentials out of public descriptions, schema literals,
 defaults, and examples.
 
 The tool uses one fresh content key and AES-256-GCM for the plaintext. JWE
@@ -39,20 +39,23 @@ a SHA-256 digest of the record version, introduction, and schema. The digest
 uses compact JSON with ASCII escapes and sorted object keys. Each recipient's
 `header.kid` contains `SHA512:` followed by 128 lowercase hexadecimal digits,
 computed from the decoded OpenSSH public key blob. The header carries the
-wrapping algorithm and ephemeral public key for ECDH. Decryption derives
-the key hash from the SSH private key and checks that the wrapping algorithm
-and its parameters match that key. Names reference the public keys in
-`recipients/<name>.pub`. The record and private key are sufficient for
-decryption. Recipient entries are independently editable, so removal can
+wrapping algorithm and ephemeral public key for ECDH. The `public_key`
+field stores the full OpenSSH type and Base64 blob from `recipients/<name>.pub`
+without a comment or trailing newline. Each entry must match its key hash
+and wrapping parameters. Decryption derives the key hash from the SSH
+private key and authenticates the payload without a directory lookup.
+Use the registry to check the name-to-key mapping during migration.
+Recipient entries are independently editable, so removal can
 operate on public metadata. See
 [JWE](https://www.rfc-editor.org/rfc/rfc7516.html),
 [JWA](https://www.rfc-editor.org/rfc/rfc7518.html), and
 [X25519 in JOSE](https://www.rfc-editor.org/rfc/rfc8037.html).
 
-The tool also reads version 1 records with inline public keys and SHA256
-fingerprints. The [migration command](crypt/README.md#migrating-existing-records)
-updates their recipient metadata using the registered names and SHA-512 hashes.
-Both layouts share the same authenticated payload format.
+The tool also reads two older version 1 layouts, inline public keys with
+SHA-256 fingerprints and named recipients with SHA-512 hashes but no inline
+keys. [Migrate older records](crypt/README.md#migrating-existing-records)
+before editing recipients. All three layouts share the authenticated payload
+format. Keep a single layout per record.
 
 ## Encryption
 
